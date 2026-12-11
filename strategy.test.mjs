@@ -17,6 +17,10 @@ assert.equal(scorePair(pair({ priceChange: { h1: 400, m5: 5 } }), DEFAULTS, now)
 assert.equal(scorePair(pair({ liquidity: { usd: 2_000 } }), DEFAULTS, now).ok, false);
 // mostly sells: fails buy pressure + others -> below score
 assert.equal(scorePair(pair({ txns: { h1: { buys: 30, sells: 200 } }, priceChange: { h1: -20, m5: -15 } }), DEFAULTS, now).ok, false);
+// falling -50% in 1h with lots of buys: never (bug seen live)
+assert.equal(scorePair(pair({ priceChange: { h1: -50.7, m5: 1 }, txns: { h1: { buys: 7624, sells: 2823 } } }), DEFAULTS, now).ok, false);
+// flat +0% in 1h: never
+assert.equal(scorePair(pair({ priceChange: { h1: 0.03, m5: 0 } }), DEFAULTS, now).ok, false);
 // 2 minutes old: age check fails but can still pass on score 7/8 -> ok stays true only if score >= 6
 assert.equal(scorePair(pair({ pairCreatedAt: now - 120e3 }), DEFAULTS, now).score, 7);
 

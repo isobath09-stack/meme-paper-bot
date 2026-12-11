@@ -42,8 +42,8 @@ export function scorePair(p, cfg = DEFAULTS, now = Date.now()) {
     trend: ch1 >= cfg.minChangeH1 && ch1 <= cfg.maxChangeH1,
     notDumping: !(ch5 < cfg.minChangeM5),
   };
-  // hard rules: no liquidity or already pumped = never, whatever the score
-  const hard = checks.liquidity && checks.mcap && !(ch1 > cfg.maxChangeH1);
+  // hard rules, whatever the score: real liquidity, right size, going UP (not pumped, not dumping), buyers > sellers
+  const hard = checks.liquidity && checks.mcap && checks.trend && checks.notDumping && checks.buyPressure;
   const score = Object.values(checks).filter(Boolean).length;
   return { score, max: 8, checks, ok: hard && score >= cfg.minScore };
 }
