@@ -9,7 +9,7 @@ import { DEFAULTS, STRATS, scorePair, openPosition, step, stats } from './strate
 import { check as rugCheck } from './rugcheck.mjs';
 import { snapshot, update as follow, analyze, backtest, prune, summarize } from './learn.mjs';
 import { dirname, join } from 'node:path';
-import { refresh as refreshNews, matchToken } from './news.mjs';
+import { refresh as refreshNews, matchToken, pickLeader } from './news.mjs';
 
 const TOKEN = process.env.TELEGRAM_TOKEN;
 if (!TOKEN) { console.error('Set TELEGRAM_TOKEN (from @BotFather)'); process.exit(1); }
@@ -22,7 +22,7 @@ const TG = `https://api.telegram.org/bot${TOKEN}`;
 const S = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : {};
 S.owner ??= process.env.TELEGRAM_CHAT ? Number(process.env.TELEGRAM_CHAT) : null;
 S.cfg = { ...DEFAULTS, ...(S.cfg || {}) };
-S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.kw ??= {}; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
+S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.kw ??= {}; S.newsTaken ??= {}; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
 const cfgFor = st => ({ ...STRATS[st], size: S.cfg.size, chains: S.cfg.chains, maxOpen: S.cfg.maxOpen });
 const tag = st => (st === 'B' ? '⚡ Early' : st === 'C' ? '📰 News' : '📈 Momentum');
 const save = () => writeFileSync(FILE, JSON.stringify(S));
@@ -70,6 +70,16 @@ async function pairsFor(chain, addrs) {
   return out;
 }
 
+const leaderCache = new Map();
+async function newsLeader(key, chain) {
+  const hit = leaderCache.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60e3) return hit.res;
+  const j = await get(`${DS}/latest/dex/search?q=${encodeURIComponent(key)}`).catch(() => ({}));
+  const res = pickLeader(j?.pairs || [], key, chain, S.cfg.minLiq);
+  leaderCache.set(key, { at: Date.now(), res });
+  return res;
+}
+
 async function manage() {
   const open = S.positions.filter(p => !p.closed);
   const byChain = new Map();
@@ -114,22 +124,33 @@ async function scan() {
         if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
         const r = scorePair(p, cfg);
         if (!r.ok) continue;
+        let rivals = 0;
+        if (st === 'C') {
+          // one trade per story, and only in the leading token of that name
+          if (Date.now() - (S.newsTaken[nm.key] || 0) < 12 * 3600e3) continue;
+          const L = await newsLeader(nm.key, chain);
+          if (!L.leader || L.leader.baseToken.address !== addr) { log('news: not the leader', p.baseToken.symbol, 'for', nm.key); continue; }
+          rivals = L.rivals;
+        }
         S.seen[key] = Date.now();
         const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
         if (C[ck] && C[ck].rug == null) C[ck].rug = !rc.ok;
         if (!rc.ok) { S.blocked++; log('blocked', st, p.baseToken.symbol, rc.reasons.join('; ')); continue; }
         if (S.positions.filter(x => !x.closed && (x.strat || 'A') === st).length >= cfg.maxOpen) continue;
         S.positions.push(openPosition(p, cfg, Date.now(), st));
+        if (st === 'C') S.newsTaken[nm.key] = Date.now();
         const t = p.txns.h1;
         say(`🟢 ${tag(st)} <b>${esc(p.baseToken.symbol)}</b> · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
           `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
           `5m ${p.priceChange.m5 >= 0 ? '+' : ''}${p.priceChange.m5}% · 1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
-          (st === 'C' && nm ? `Trend: "${esc(nm.label)}" (${nm.src === 'trends' ? 'Google Trends' : nm.src === 'cg' ? 'CoinGecko' : 'Google News'}, ${Math.round((Date.now() - nm.first) / 60000)} min ago)\n` : '') +
+          (st === 'C' && nm ? `Trend: "${esc(nm.label)}" (${nm.src === 'trends' ? 'Google Trends' : nm.src === 'cg' ? 'CoinGecko' : 'Google News'}, ${Math.round((Date.now() - nm.first) / 60000)} min ago)\n` +
+            (rivals > 1 ? `Leader among ${rivals} tokens with this name (most traded in 24 h)\n` : '') : '') +
           `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
       }
     }
   }
   for (const [id, t] of Object.entries(S.seen)) if (Date.now() - t > 3 * 86400e3) delete S.seen[id];
+  for (const [k2, t] of Object.entries(S.newsTaken)) if (Date.now() - t > 2 * 86400e3) delete S.newsTaken[k2];
   save();
 }
 

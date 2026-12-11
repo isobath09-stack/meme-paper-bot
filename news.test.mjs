@@ -32,3 +32,13 @@ assert.equal(scorePair({ ...pair({ pairCreatedAt: now - 48 * 3600e3 }), _news: {
 // Momentum no longer chases +105%
 assert.equal(scorePair(pair({ priceChange: { h1: 105, m5: 17 } }), DEFAULTS, now).ok, false);
 console.log('all news tests pass');
+
+// many PUNCH copies: buy only the one with the most 24h volume
+import { pickLeader } from './news.mjs';
+const mk = (addr, vol, liq, created, sym = 'PUNCH', chainId = 'solana') => ({ chainId, baseToken: { address: addr, symbol: sym, name: sym },
+  volume: { h24: vol }, liquidity: { usd: liq }, pairCreatedAt: created });
+const L = pickLeader([mk('copy1', 20_000, 12_000, 3), mk('og', 900_000, 40_000, 1), mk('copy2', 5_000, 50_000, 2),
+  mk('dust', 9_999_999, 500, 0), mk('eth', 9_999_999, 99_000, 0, 'PUNCH', 'ethereum'), mk('other', 1e7, 99_000, 0, 'DOGE')], 'punch');
+assert.equal(L.leader.baseToken.address, 'og'); assert.equal(L.rivals, 3);
+assert.equal(pickLeader([], 'punch').leader, null);
+console.log('leader tests pass');

@@ -98,3 +98,19 @@ export async function refresh(store, now = Date.now()) {
   pruneKeywords(store, now);
   return n;
 }
+
+// When a story spawns many copycat tokens ("20 PUNCH coins"), usually only the first one with real traction
+// survives. The leader is the token with that name that has the most trading in the last 24 h (real money
+// already chose it), then the most liquidity; ties go to the oldest. Only the leader is bought.
+export function pickLeader(pairs, key, chain = 'solana', minLiq = 10_000) {
+  const same = pairs.filter(p => p.chainId === chain && Number(p.liquidity?.usd) >= minLiq &&
+    [norm(p.baseToken?.symbol), norm(p.baseToken?.name), ...String(p.baseToken?.name || '').split(/[\s_\-.]+/).map(norm)].includes(key));
+  // one entry per token: keep its deepest pool
+  const best = new Map();
+  for (const p of same) { const a = p.baseToken.address; if (!best.has(a) || p.liquidity.usd > best.get(a).liquidity.usd) best.set(a, p); }
+  const list = [...best.values()].sort((a, b) =>
+    (Number(b.volume?.h24) || 0) - (Number(a.volume?.h24) || 0) ||
+    (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0) ||
+    (Number(a.pairCreatedAt) || 0) - (Number(b.pairCreatedAt) || 0));
+  return { leader: list[0] || null, rivals: list.length };
+}
