@@ -1,0 +1,88 @@
+// Strategy rules: pure functions, no network. Tested in strategy.test.mjs.
+// Based on what the research says actually separates winners from losers:
+//  - enter only tokens with real liquidity and organic buying (not one wallet pumping)
+//  - never chase a token that already ran too far
+//  - decide the exit BEFORE entering: take half at +100%, trail the rest, hard stop at -30%
+//  - small fixed size per trade, limited number of open positions
+
+export const DEFAULTS = {
+  chains: ['solana'],
+  minMcap: 20_000, maxMcap: 300_000,
+  minLiq: 10_000, minLiqToMcap: 0.08,
+  minAgeMin: 15, maxAgeH: 120,          // 15 minutes to 5 days
+  minVolH1: 20_000,
+  minBuysH1: 60, minBuySellRatio: 1.3,
+  minChangeH1: 5, maxChangeH1: 150,     // moving up, but not already a vertical pump
+  minChangeM5: -10,
+  minScore: 6,                          // out of 8 checks
+  size: 100,                            // paper USD per trade
+  maxOpen: 5,
+  feePct: 2,                            // slippage+fees per side, in %
+  tp1: 100, tp1SellPct: 50,             // at +100% sell half (you have your money back)
+  trailPct: 30,                         // after TP1: sell the rest if it drops 30% from the top
+  stopPct: 30,                          // before TP1: hard stop at -30%
+  maxHoldH: 24,
+};
+
+const n = v => (v == null || v === '' ? NaN : Number(v));
+
+// Returns { score, max, checks, ok } for one DexScreener pair object.
+export function scorePair(p, cfg = DEFAULTS, now = Date.now()) {
+  const mcap = n(p.marketCap ?? p.fdv), liq = n(p.liquidity?.usd);
+  const ageMin = p.pairCreatedAt ? (now - p.pairCreatedAt) / 60000 : NaN;
+  const b = n(p.txns?.h1?.buys), s = n(p.txns?.h1?.sells);
+  const ch1 = n(p.priceChange?.h1), ch5 = n(p.priceChange?.m5), vol = n(p.volume?.h1);
+  const checks = {
+    mcap: mcap >= cfg.minMcap && mcap <= cfg.maxMcap,
+    liquidity: liq >= cfg.minLiq && liq / mcap >= cfg.minLiqToMcap,
+    age: ageMin >= cfg.minAgeMin && ageMin <= cfg.maxAgeH * 60,
+    volume: vol >= cfg.minVolH1,
+    buyers: b >= cfg.minBuysH1,
+    buyPressure: b >= cfg.minBuySellRatio * Math.max(s, 1),
+    trend: ch1 >= cfg.minChangeH1 && ch1 <= cfg.maxChangeH1,
+    notDumping: !(ch5 < cfg.minChangeM5),
+  };
+  // hard rules: no liquidity or already pumped = never, whatever the score
+  const hard = checks.liquidity && checks.mcap && !(ch1 > cfg.maxChangeH1);
+  const score = Object.values(checks).filter(Boolean).length;
+  return { score, max: 8, checks, ok: hard && score >= cfg.minScore };
+}
+
+export function openPosition(p, cfg = DEFAULTS, now = Date.now()) {
+  const price = n(p.priceUsd);
+  const entry = price * (1 + cfg.feePct / 100);
+  return {
+    id: `${p.chainId}:${p.baseToken.address}`, chain: p.chainId, token: p.baseToken.address,
+    symbol: p.baseToken.symbol, url: p.url, openedAt: now,
+    entry, peak: price, qty: cfg.size / entry, cost: cfg.size, realized: 0, tp1Done: false, closed: false,
+  };
+}
+
+// Applies the exit rules to one open position at the current price. Returns the events that happened.
+export function step(pos, price, cfg = DEFAULTS, now = Date.now()) {
+  const ev = [];
+  if (pos.closed || !(price > 0)) return ev;
+  pos.peak = Math.max(pos.peak, price);
+  const sellAt = px => px * (1 - cfg.feePct / 100);
+  const gainPct = (price / pos.entry - 1) * 100;
+  const sell = (qty, why) => {
+    const usd = qty * sellAt(price);
+    pos.qty -= qty; pos.realized += usd;
+    ev.push({ type: why, symbol: pos.symbol, price, usd, gainPct });
+    if (pos.qty <= 1e-12) { pos.qty = 0; pos.closed = true; pos.closedAt = now; ev.push({ type: 'closed', symbol: pos.symbol, pnl: pos.realized - pos.cost }); }
+  };
+  if (!pos.tp1Done && gainPct >= cfg.tp1) { pos.tp1Done = true; sell(pos.qty * cfg.tp1SellPct / 100, 'tp1'); }
+  if (pos.closed) return ev;
+  if (pos.tp1Done) { if (price <= pos.peak * (1 - cfg.trailPct / 100)) sell(pos.qty, 'trail'); }
+  else if (gainPct <= -cfg.stopPct) sell(pos.qty, 'stop');
+  if (!pos.closed && now - pos.openedAt >= cfg.maxHoldH * 3600e3) sell(pos.qty, 'timeout');
+  return ev;
+}
+
+export function stats(positions, prices = {}) {
+  const closed = positions.filter(p => p.closed), open = positions.filter(p => !p.closed);
+  const pnl = closed.reduce((a, p) => a + p.realized - p.cost, 0);
+  const wins = closed.filter(p => p.realized > p.cost).length;
+  const openValue = open.reduce((a, p) => a + p.realized + p.qty * (prices[p.id] ?? p.entry) - p.cost, 0);
+  return { trades: closed.length, wins, winRate: closed.length ? wins / closed.length : 0, pnl, open: open.length, openPnl: openValue };
+}

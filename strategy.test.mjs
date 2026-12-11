@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { DEFAULTS, scorePair, openPosition, step, stats } from './strategy.mjs';
+
+const now = Date.now();
+const pair = (o = {}) => ({
+  chainId: 'solana', url: 'https://dexscreener.com/solana/x', priceUsd: '0.001',
+  baseToken: { address: 'AAA', symbol: 'TEST' }, marketCap: 80_000, liquidity: { usd: 20_000 },
+  pairCreatedAt: now - 3 * 3600e3, volume: { h1: 50_000 }, txns: { h1: { buys: 200, sells: 100 } },
+  priceChange: { h1: 30, m5: 2 }, ...o,
+});
+
+// good token passes
+assert.equal(scorePair(pair(), DEFAULTS, now).ok, true);
+// already pumped +400% in 1h: never
+assert.equal(scorePair(pair({ priceChange: { h1: 400, m5: 5 } }), DEFAULTS, now).ok, false);
+// thin liquidity: never
+assert.equal(scorePair(pair({ liquidity: { usd: 2_000 } }), DEFAULTS, now).ok, false);
+// mostly sells: fails buy pressure + others -> below score
+assert.equal(scorePair(pair({ txns: { h1: { buys: 30, sells: 200 } }, priceChange: { h1: -20, m5: -15 } }), DEFAULTS, now).ok, false);
+// 2 minutes old: age check fails but can still pass on score 7/8 -> ok stays true only if score >= 6
+assert.equal(scorePair(pair({ pairCreatedAt: now - 120e3 }), DEFAULTS, now).score, 7);
+
+// exits: +100% sells half, then trailing 30%
+const cfg = { ...DEFAULTS, feePct: 0 };
+let p = openPosition(pair(), cfg, now);
+let ev = step(p, 0.002, cfg, now);
+assert.equal(ev[0].type, 'tp1'); assert.equal(p.tp1Done, true);
+assert.ok(Math.abs(p.realized - 100) < 1e-9);               // money back
+step(p, 0.004, cfg, now);                                    // peak 0.004
+ev = step(p, 0.0027, cfg, now);                              // -32.5% from peak
+assert.equal(ev[0].type, 'trail'); assert.equal(p.closed, true);
+assert.ok(Math.abs(p.realized - (100 + 50000 * 0.0027)) < 1e-6);
+
+// stop loss before TP1
+p = openPosition(pair(), cfg, now);
+ev = step(p, 0.0007, cfg, now);
+assert.equal(ev[0].type, 'stop'); assert.ok(Math.abs(p.realized - 70) < 1e-9);
+
+// timeout
+p = openPosition(pair(), cfg, now);
+ev = step(p, 0.0011, cfg, now + 25 * 3600e3);
+assert.equal(ev[0].type, 'timeout');
+
+// fees are counted
+const f = openPosition(pair(), DEFAULTS, now);
+step(f, 0.001, DEFAULTS, now + 25 * 3600e3);
+assert.ok(f.realized < 100 && f.realized > 95);
+
+const st = stats([p, f]);
+assert.equal(st.trades, 2);
+console.log('all strategy tests pass');

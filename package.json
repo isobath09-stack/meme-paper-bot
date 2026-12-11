@@ -1,0 +1,7 @@
+{
+  "name": "memecoin-paper-bot",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node bot.mjs", "test": "node strategy.test.mjs" }
+}
