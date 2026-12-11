@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=20" },
-  "scripts": { "start": "node bot.mjs", "test": "node strategy.test.mjs" }
+  "scripts": { "start": "node bot.mjs", "test": "node strategy.test.mjs && node rugcheck.test.mjs" }
 }

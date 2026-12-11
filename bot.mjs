@@ -6,6 +6,7 @@
 // Then send /start to your bot. Only the first chat that sends /start can use it.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { DEFAULTS, scorePair, openPosition, step, stats } from './strategy.mjs';
+import { check as rugCheck } from './rugcheck.mjs';
 
 const TOKEN = process.env.TELEGRAM_TOKEN;
 if (!TOKEN) { console.error('Set TELEGRAM_TOKEN (from @BotFather)'); process.exit(1); }
@@ -17,7 +18,7 @@ const TG = `https://api.telegram.org/bot${TOKEN}`;
 const S = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : {};
 S.owner ??= process.env.TELEGRAM_CHAT ? Number(process.env.TELEGRAM_CHAT) : null;
 S.cfg = { ...DEFAULTS, ...(S.cfg || {}) };
-S.positions ??= []; S.seen ??= {}; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
+S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
 const save = () => writeFileSync(FILE, JSON.stringify(S));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -90,10 +91,12 @@ async function scan() {
       const r = scorePair(p, cfg);
       if (!r.ok) continue;
       S.seen[id] = Date.now();
+      const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
+      if (!rc.ok) { S.blocked++; log('blocked', p.baseToken.symbol, rc.reasons.join('; ')); continue; }
       if (S.positions.filter(x => !x.closed).length >= cfg.maxOpen) { say(`👀 Signal skipped (max ${cfg.maxOpen} open): <b>${esc(p.baseToken.symbol)}</b>`); continue; }
       const pos = openPosition(p, cfg); S.positions.push(pos);
       const t = p.txns.h1;
-      say(`🟢 <b>${esc(p.baseToken.symbol)}</b> · score ${r.score}/8 · paper buy ${usd(cfg.size)}\n` +
+      say(`🟢 <b>${esc(p.baseToken.symbol)}</b> · score ${r.score}/8 · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
         `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
         `1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
         `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
@@ -108,6 +111,7 @@ function report() {
   const st = stats(S.positions, S.prices);
   return `📊 <b>Paper results</b>\nClosed trades: ${st.trades} · wins ${st.wins} (${(st.winRate * 100).toFixed(0)}%)\n` +
     `Realized: ${usd(st.pnl)}\nOpen: ${st.open} · open P/L ${usd(st.openPnl)}\n` +
+    `Blocked by anti-rug: ${S.blocked}\n` +
     `Size per trade ${usd(S.cfg.size)} · fees ${S.cfg.feePct}% per side counted`;
 }
 
