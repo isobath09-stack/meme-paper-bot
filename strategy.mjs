@@ -41,12 +41,40 @@ export const NEWS = {
   minChangeH1: -10, maxChangeH1: 120, minScore: 5,
   tp1: 100, tp1SellPct: 50, trailPct: 30, stopPct: 30,
 };
-export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY }, C: { name: 'News', ...NEWS } };
+// Fourth strategy: buy the dip. Only coins that already proved themselves (older than 1 day, real volume,
+// deep liquidity), that fell 60%+ in 24 h but did NOT die, and are starting to bounce right now.
+export const DIP = {
+  ...DEFAULTS,
+  dip: true,
+  minAgeH: 24, minLiqDip: 20_000, minMcapDip: 100_000, maxMcapDip: 50_000_000, minVol24: 100_000,
+  dropFrom: -60, dropTo: -90,           // down 60%..90% in 24 h (more than -90% = probably dead)
+  bounceH1Min: 0, bounceH1Max: 30, bounceM5Min: 0, minBuysH1Dip: 50,
+  tp1: 40, tp1SellPct: 50, trailPct: 20, stopPct: 25, maxHoldH: 48,
+};
+export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY }, C: { name: 'News', ...NEWS }, D: { name: 'Dip', ...DIP } };
+
+export function scoreDip(p, cfg = DIP, now = Date.now()) {
+  const mcap = n(p.marketCap ?? p.fdv), liq = n(p.liquidity?.usd), ageH = p.pairCreatedAt ? (now - p.pairCreatedAt) / 3600e3 : NaN;
+  const ch24 = n(p.priceChange?.h24), ch1 = n(p.priceChange?.h1), ch5 = n(p.priceChange?.m5);
+  const b = n(p.txns?.h1?.buys), s = n(p.txns?.h1?.sells);
+  const checks = {
+    proven: ageH >= cfg.minAgeH,
+    deepLiquidity: liq >= cfg.minLiqDip && liq / mcap >= 0.05,
+    size: mcap >= cfg.minMcapDip && mcap <= cfg.maxMcapDip,
+    realVolume: n(p.volume?.h24) >= cfg.minVol24,
+    dipped60: ch24 <= cfg.dropFrom && ch24 >= cfg.dropTo,
+    bouncing: ch1 >= cfg.bounceH1Min && ch1 <= cfg.bounceH1Max && ch5 >= cfg.bounceM5Min,
+    buyersBack: b >= cfg.minBuysH1Dip && b >= s,
+  };
+  const ok = Object.values(checks).every(Boolean);
+  return { score: Object.values(checks).filter(Boolean).length, max: 7, checks, ok };
+}
 
 const n = v => (v == null || v === '' ? NaN : Number(v));
 
 // Returns { score, max, checks, ok } for one DexScreener pair object.
 export function scorePair(p, cfg = DEFAULTS, now = Date.now()) {
+  if (cfg.dip) return scoreDip(p, cfg, now);
   const mcap = n(p.marketCap ?? p.fdv), liq = n(p.liquidity?.usd);
   const ageMin = p.pairCreatedAt ? (now - p.pairCreatedAt) / 60000 : NaN;
   const b = n(p.txns?.h1?.buys), s = n(p.txns?.h1?.sells);

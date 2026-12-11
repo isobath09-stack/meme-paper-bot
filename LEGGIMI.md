@@ -25,11 +25,17 @@ Bot Telegram che ogni minuto guarda i token nuovi su DexScreener (Solana), scegl
    (Sul computer: `TELEGRAM_TOKEN=il_token node bot.mjs`)
 3. Scrivi `/start` al tuo bot. Solo la prima chat che lo fa può usarlo.
 
-## Tre strategie insieme (sempre simulate)
-- 📈 **Momentum**: entra quando il token sta già salendo (+5%…+90% in 1h; sopra +100% perdeva sempre). Uscita: metà a +100%, trailing 30%, stop -30%.
-- ⚡ **Early**: entra quando sta appena partendo (0…+40% in 1h, +1…+15% in 5 min, volume che accelera). Uscita: metà a +60%, trailing 25%, stop -25%.
-- 📰 **News**: ogni 10 minuti legge Google Trends (USA e UK), Google News e i trending di CoinGecko. Entra solo su token **giovani (meno di 24 h) con lo stesso nome di un argomento di cui si sta parlando adesso** (es. una notizia su "Punch" → token PUNCH). Uscita: metà a +100%, trailing 30%, stop -30%.
-Le posizioni aperte vengono controllate ogni 2 secondi. Prima di ogni entrata: controllo anti-rug su RugCheck.
+## Strategia attiva: 📉 Dip (dall'11 dicembre è l'unica che apre trade)
+Ogni 5 minuti ricontrolla le coin viste più di 1 giorno fa e quelle più boostate su DexScreener. Compra (in simulazione) solo se:
+- la coin esiste da **più di 24 ore** (ha già dimostrato di non essere un rug istantaneo)
+- liquidità **almeno $20K**, market cap **$100K–$50M**, volume 24h **almeno $100K**
+- è **scesa del 60–90% in 24 ore** (oltre -90% è probabilmente morta)
+- **sta rimbalzando adesso**: +0…+30% nell'ultima ora, positiva negli ultimi 5 minuti
+- nell'ultima ora ci sono **più acquisti che vendite** (almeno 50)
+- passa l'**anti-rug** su RugCheck
+Uscita: metà a **+40%**, il resto se scende del 20% dal massimo, stop **-25%**, chiusura dopo 48 h. Posizioni controllate ogni 2 secondi.
+
+Le strategie Momentum, Early e News sono spente ma restano nel codice: `/learn` mostra lo stesso come sarebbero andate (backtest). Per riaccenderle: variabile Railway `STRATS=A,B,C,D`.
 
 ## Il bot impara
 Registra **ogni** token che vede (non solo quelli in cui entra) e lo segue per 6 ore: se fa +50% prima di -30% è una vittoria, se fa -30% prima è una perdita.

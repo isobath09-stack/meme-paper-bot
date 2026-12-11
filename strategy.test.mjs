@@ -66,3 +66,17 @@ assert.equal(scorePair(pair(), DEFAULTS, now).ok, true);
 // ids are per strategy
 assert.notEqual(openPosition(pair(), DEFAULTS, now, 'A').id, openPosition(pair(), EARLY, now, 'B').id);
 console.log('all strategy tests pass');
+
+// DIP: proven coin, -65% in 24 h, bouncing now -> buy
+import { DIP } from './strategy.mjs';
+const dip = (o = {}) => ({ chainId: 'solana', baseToken: { address: 'D', symbol: 'DIP' }, priceUsd: '1', marketCap: 2_000_000,
+  liquidity: { usd: 250_000 }, pairCreatedAt: now - 5 * 86400e3, volume: { h24: 3_000_000, h1: 80_000, m5: 9_000 },
+  txns: { h1: { buys: 400, sells: 300 }, m5: { buys: 40, sells: 30 } }, priceChange: { h24: -65, h1: 6, m5: 1.5 }, ...o });
+assert.equal(scorePair(dip(), DIP, now).ok, true);
+assert.equal(scorePair(dip({ priceChange: { h24: -30, h1: 6, m5: 1.5 } }), DIP, now).ok, false);   // not a 60% dip
+assert.equal(scorePair(dip({ priceChange: { h24: -95, h1: 6, m5: 1.5 } }), DIP, now).ok, false);   // dead
+assert.equal(scorePair(dip({ priceChange: { h24: -65, h1: -8, m5: -2 } }), DIP, now).ok, false);   // still falling
+assert.equal(scorePair(dip({ pairCreatedAt: now - 3 * 3600e3 }), DIP, now).ok, false);            // too new, not proven
+assert.equal(scorePair(dip({ liquidity: { usd: 5_000 } }), DIP, now).ok, false);                   // liquidity pulled
+assert.equal(scorePair(dip({ txns: { h1: { buys: 100, sells: 400 } } }), DIP, now).ok, false);    // sellers still winning
+console.log('dip tests pass');

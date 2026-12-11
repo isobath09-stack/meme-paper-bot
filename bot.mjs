@@ -24,7 +24,9 @@ S.owner ??= process.env.TELEGRAM_CHAT ? Number(process.env.TELEGRAM_CHAT) : null
 S.cfg = { ...DEFAULTS, ...(S.cfg || {}) };
 S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.kw ??= {}; S.newsTaken ??= {}; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
 const cfgFor = st => ({ ...STRATS[st], size: S.cfg.size, chains: S.cfg.chains, maxOpen: S.cfg.maxOpen });
-const tag = st => (st === 'B' ? '⚡ Early' : st === 'C' ? '📰 News' : '📈 Momentum');
+// only these strategies open trades (11 Dec: Dip only). The others stay defined for /learn backtests.
+const ACTIVE = (process.env.STRATS || 'D').split(',').map(x => x.trim().toUpperCase());
+const tag = st => (st === 'B' ? '⚡ Early' : st === 'C' ? '📰 News' : st === 'D' ? '📉 Dip' : '📈 Momentum');
 const save = () => writeFileSync(FILE, JSON.stringify(S));
 const CFILE = process.env.CANDS_FILE || join(dirname(FILE), 'cands.json');
 const C = existsSync(CFILE) ? JSON.parse(readFileSync(CFILE, 'utf8')) : {};
@@ -100,6 +102,46 @@ async function manage() {
   }
 }
 
+async function tryOpen(st, chain, addr, p, nm, rivals = 0) {
+  const cfg = cfgFor(st), key = `${st}:${chain}:${addr}`, ck = `${chain}:${addr}`;
+  S.seen[key] = Date.now();
+  const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
+  if (C[ck] && C[ck].rug == null) C[ck].rug = !rc.ok;
+  if (!rc.ok) { S.blocked++; log('blocked', st, p.baseToken.symbol, rc.reasons.join('; ')); return; }
+  if (S.positions.filter(x => !x.closed && (x.strat || 'A') === st).length >= cfg.maxOpen) return;
+  S.positions.push(openPosition(p, cfg, Date.now(), st));
+  if (st === 'C') S.newsTaken[nm.key] = Date.now();
+  const t = p.txns.h1;
+  say(`🟢 ${tag(st)} <b>${esc(p.baseToken.symbol)}</b> · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
+    `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
+    `5m ${p.priceChange.m5 >= 0 ? '+' : ''}${p.priceChange.m5}% · 1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
+    (st === 'C' && nm ? `Trend: "${esc(nm.label)}" (${nm.src === 'trends' ? 'Google Trends' : nm.src === 'cg' ? 'CoinGecko' : 'Google News'}, ${Math.round((Date.now() - nm.first) / 60000)} min ago)\n` +
+      (rivals > 1 ? `Leader among ${rivals} tokens with this name (most traded in 24 h)\n` : '') : '') +
+    (st === 'D' ? `Dip: ${p.priceChange.h24}% in 24 h, bouncing now · vol 24h $${k(p.volume.h24)} · age ${Math.round((Date.now() - p.pairCreatedAt) / 86400e3)} d\n` : '') +
+    `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
+}
+
+// 📉 Dip: every 5 minutes look again at coins seen more than a day ago (and the top boosted ones)
+async function dipScan() {
+  if (S.paused || !ACTIVE.includes('D')) return;
+  const old = Object.values(C).filter(c => c.chain && Date.now() - (c.pair.pairCreatedAt || c.t0) > 24 * 3600e3);
+  const top = await get(`${DS}/token-boosts/top/v1`).catch(() => []);
+  const byChain = new Map();
+  const add = (chain, a) => { if (!S.cfg.chains.includes(chain)) return; if (!byChain.has(chain)) byChain.set(chain, new Set()); byChain.get(chain).add(a); };
+  for (const c of old) add(c.chain, c.addr);
+  for (const t of top || []) if (t.tokenAddress) add(t.chainId, t.tokenAddress);
+  for (const [chain, set] of byChain) {
+    const pairs = await pairsFor(chain, [...set].slice(0, 900));
+    for (const [addr, p] of pairs) {
+      const key = `D:${chain}:${addr}`;
+      if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
+      if (!scorePair(p, cfgFor('D')).ok) continue;
+      await tryOpen('D', chain, addr, p, null);
+    }
+  }
+  save();
+}
+
 async function scan() {
   const [profiles, boosts] = await Promise.all([
     get(`${DS}/token-profiles/latest/v1`).catch(() => []),
@@ -119,7 +161,7 @@ async function scan() {
       const nm = matchToken(S.kw, p.baseToken?.name, p.baseToken?.symbol);
       p._news = nm;
       if (!C[ck] && Number(p.priceUsd) > 0) { C[ck] = snapshot(p); C[ck].news = nm ? nm.key : null; }
-      for (const st of Object.keys(STRATS)) {
+      for (const st of Object.keys(STRATS).filter(x => !STRATS[x].dip && ACTIVE.includes(x))) {
         const cfg = cfgFor(st), key = `${st}:${chain}:${addr}`;
         if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
         const r = scorePair(p, cfg);
@@ -132,20 +174,7 @@ async function scan() {
           if (!L.leader || L.leader.baseToken.address !== addr) { log('news: not the leader', p.baseToken.symbol, 'for', nm.key); continue; }
           rivals = L.rivals;
         }
-        S.seen[key] = Date.now();
-        const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
-        if (C[ck] && C[ck].rug == null) C[ck].rug = !rc.ok;
-        if (!rc.ok) { S.blocked++; log('blocked', st, p.baseToken.symbol, rc.reasons.join('; ')); continue; }
-        if (S.positions.filter(x => !x.closed && (x.strat || 'A') === st).length >= cfg.maxOpen) continue;
-        S.positions.push(openPosition(p, cfg, Date.now(), st));
-        if (st === 'C') S.newsTaken[nm.key] = Date.now();
-        const t = p.txns.h1;
-        say(`🟢 ${tag(st)} <b>${esc(p.baseToken.symbol)}</b> · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
-          `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
-          `5m ${p.priceChange.m5 >= 0 ? '+' : ''}${p.priceChange.m5}% · 1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
-          (st === 'C' && nm ? `Trend: "${esc(nm.label)}" (${nm.src === 'trends' ? 'Google Trends' : nm.src === 'cg' ? 'CoinGecko' : 'Google News'}, ${Math.round((Date.now() - nm.first) / 60000)} min ago)\n` +
-            (rivals > 1 ? `Leader among ${rivals} tokens with this name (most traded in 24 h)\n` : '') : '') +
-          `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
+        await tryOpen(st, chain, addr, p, nm, rivals);
       }
     }
   }
@@ -190,7 +219,7 @@ function learnReport() {
 }
 
 function report() {
-  const lines = Object.keys(STRATS).map(st => {
+  const lines = Object.keys(STRATS).filter(st => ACTIVE.includes(st) || S.positions.some(p => (p.strat || 'A') === st && !p.closed)).map(st => {
     const ps = S.positions.filter(p => (p.strat || 'A') === st), x = stats(ps, S.prices);
     return `${tag(st)}: ${x.trades} trades · wins ${x.wins} (${(x.winRate * 100).toFixed(0)}%) · ${usd(x.pnl)}` +
       (x.open ? ` · ${x.open} open (${usd(x.openPnl)})` : '');
@@ -205,7 +234,7 @@ async function onMessage(m) {
   if (chat !== S.owner) return;
   const [cmd, ...args] = text.split(/\s+/);
   if (cmd === '/start' || cmd === '/help') return say(
-    `🤖 <b>Memecoin paper bot</b> (no real money)\nScans new DexScreener tokens every minute and paper-trades three strategies side by side: 📈 Momentum, ⚡ Early and 📰 News (tokens named after what's trending right now).\n\n` +
+    `🤖 <b>Memecoin paper bot</b> (no real money)\nPaper-trades one strategy: 📉 Dip. It buys only proven coins (older than 1 day, real volume, deep liquidity) that fell 60%+ in 24 h and start to bounce. Every 5 minutes it checks hundreds of coins.\n\n` +
     `/pnl results · /learn what the data says · /trends what's hot · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
   if (cmd === '/pnl') return say(report());
   if (cmd === '/learn') return say(learnReport());
@@ -242,6 +271,13 @@ async function watchLoop() {
     await sleep(WATCH);
   }
 }
+async function dipLoop() {
+  await sleep(Number(process.env.DIP_DELAY_MS) || 30_000);
+  for (;;) {
+    if (S.owner) { try { await dipScan(); } catch (e) { log('dip:', e.message); } }
+    await sleep(S.owner ? Number(process.env.DIP_EVERY_MS) || 5 * 60_000 : 2000);
+  }
+}
 async function newsLoop() {
   for (;;) {
     try { const n = await refreshNews(S.kw); log('trends refreshed,', n, 'keywords,', Object.keys(S.kw).length, 'stored'); save(); }
@@ -265,4 +301,4 @@ async function scanLoop() {
   }
 }
 log('bot started; chains', S.cfg.chains.join(','), S.owner ? `owner ${S.owner}` : 'waiting for /start');
-telegramLoop(); scanLoop(); watchLoop(); trackLoop(); newsLoop();
+telegramLoop(); scanLoop(); watchLoop(); trackLoop(); newsLoop(); dipLoop();
