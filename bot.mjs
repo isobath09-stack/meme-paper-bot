@@ -7,10 +7,12 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { DEFAULTS, STRATS, scorePair, openPosition, step, stats } from './strategy.mjs';
 import { check as rugCheck } from './rugcheck.mjs';
+import { snapshot, update as follow, analyze, backtest, prune } from './learn.mjs';
+import { dirname, join } from 'node:path';
 
 const TOKEN = process.env.TELEGRAM_TOKEN;
 if (!TOKEN) { console.error('Set TELEGRAM_TOKEN (from @BotFather)'); process.exit(1); }
-const FILE = process.env.STATE_FILE || './state.json';
+const FILE = process.env.STATE_FILE || (existsSync('/data') ? '/data/state.json' : './state.json');  // Railway volume at /data keeps results across deploys
 const EVERY = Number(process.env.SCAN_MS) || 60_000;
 const WATCH = Number(process.env.WATCH_MS) || 15_000;   // open positions are re-priced every 15 s
 const DS = 'https://api.dexscreener.com';
@@ -23,6 +25,9 @@ S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.paused ??= false; S.offset
 const cfgFor = st => ({ ...STRATS[st], size: S.cfg.size, chains: S.cfg.chains, maxOpen: S.cfg.maxOpen });
 const tag = st => (st === 'B' ? '⚡ Early' : '📈 Momentum');
 const save = () => writeFileSync(FILE, JSON.stringify(S));
+const CFILE = process.env.CANDS_FILE || join(dirname(FILE), 'cands.json');
+const C = existsSync(CFILE) ? JSON.parse(readFileSync(CFILE, 'utf8')) : {};
+const saveC = () => writeFileSync(CFILE, JSON.stringify(C));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const usd = v => (v < 0 ? '-$' : '$') + Math.abs(v).toFixed(2);
@@ -93,6 +98,8 @@ async function scan() {
   for (const [chain, set] of fresh) {
     const pairs = await pairsFor(chain, [...set]);
     for (const [addr, p] of pairs) {
+      const ck = `${chain}:${addr}`;
+      if (!C[ck] && Number(p.priceUsd) > 0) C[ck] = snapshot(p);
       for (const st of Object.keys(STRATS)) {
         const cfg = cfgFor(st), key = `${st}:${chain}:${addr}`;
         if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
@@ -100,6 +107,7 @@ async function scan() {
         if (!r.ok) continue;
         S.seen[key] = Date.now();
         const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
+        if (C[ck] && C[ck].rug == null) C[ck].rug = !rc.ok;
         if (!rc.ok) { S.blocked++; log('blocked', st, p.baseToken.symbol, rc.reasons.join('; ')); continue; }
         if (S.positions.filter(x => !x.closed && (x.strat || 'A') === st).length >= cfg.maxOpen) continue;
         S.positions.push(openPosition(p, cfg, Date.now(), st));
@@ -113,6 +121,38 @@ async function scan() {
   }
   for (const [id, t] of Object.entries(S.seen)) if (Date.now() - t > 3 * 86400e3) delete S.seen[id];
   save();
+}
+
+async function track() {
+  const open = Object.entries(C).filter(([, c]) => !c.outcome);
+  const byChain = new Map();
+  for (const [, c] of open) { if (!byChain.has(c.chain)) byChain.set(c.chain, []); byChain.get(c.chain).push(c); }
+  for (const [chain, list] of byChain) {
+    const pairs = await pairsFor(chain, list.map(c => c.addr));
+    for (const c of list) follow(c, Number(pairs.get(c.addr)?.priceUsd));
+  }
+  prune(C); saveC();
+}
+
+const pct = v => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+const fmt = v => (Math.abs(v) >= 1000 ? k(v) : Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2));
+function learnReport() {
+  const a = analyze(C, S.cfg.feePct);
+  const total = Object.keys(C).length, finished = a.all.n;
+  if (finished < 30) return `🧠 <b>Learning</b>\nTokens recorded: ${total} · finished: ${finished}\nNeed at least 30 finished (6 h each) for a first analysis.`;
+  const lines = [`🧠 <b>Learning</b> · ${finished} tokens followed for 6 h (${total} recorded)`,
+    `Every token: +50% first ${a.all.winPct.toFixed(0)}% · -30% first ${a.all.lossPct.toFixed(0)}% · avg ${pct(a.all.evPct)}`, ''];
+  for (const st of Object.keys(STRATS)) {
+    const b = backtest(C, cfgFor(st));
+    lines.push(`${tag(st)} filters would have taken ${b.n}: win ${b.winPct.toFixed(0)}% · loss ${b.lossPct.toFixed(0)}% · avg ${pct(b.evPct)} per trade`);
+  }
+  lines.push('', '<b>What predicts a pump</b> (low / mid / high third, avg result per trade):');
+  const scored = a.rows.map(r => ({ r, spread: Math.max(...r.groups.map(g => g.evPct)) - Math.min(...r.groups.map(g => g.evPct)) }))
+    .sort((x, y) => y.spread - x.spread);
+  for (const { r } of scored) {
+    lines.push(`• ${r.name}: ` + r.groups.map(g => `${fmt(g.from)}–${fmt(g.to)} ${pct(g.evPct)}`).join(' | '));
+  }
+  return lines.join('\n');
 }
 
 function report() {
@@ -132,8 +172,9 @@ async function onMessage(m) {
   const [cmd, ...args] = text.split(/\s+/);
   if (cmd === '/start' || cmd === '/help') return say(
     `🤖 <b>Memecoin paper bot</b> (no real money)\nScans new DexScreener tokens every minute and paper-trades two strategies side by side: 📈 Momentum and ⚡ Early.\n\n` +
-    `/pnl results · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
+    `/pnl results · /learn what the data says · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
   if (cmd === '/pnl') return say(report());
+  if (cmd === '/learn') return say(learnReport());
   if (cmd === '/open') {
     const o = S.positions.filter(p => !p.closed);
     return say(o.length ? o.map(p => { const px = S.prices[p.id] ?? p.entry, g = (px / p.entry - 1) * 100;
@@ -161,11 +202,20 @@ async function watchLoop() {
     await sleep(WATCH);
   }
 }
+async function trackLoop() {
+  for (;;) {
+    if (S.owner) {
+      try { await track(); } catch (e) { log('track:', e.message); }
+      if (Date.now() - (S.lastLearn || 0) > 24 * 3600e3) { S.lastLearn = Date.now(); save(); if (Object.keys(C).length > 30) say(learnReport()); }
+    }
+    await sleep(60_000);
+  }
+}
 async function scanLoop() {
   for (;;) {
-    if (S.owner) { try { await scan(); } catch (e) { log('scan:', e.message); } }
+    if (S.owner) { try { await scan(); saveC(); } catch (e) { log('scan:', e.message); } }
     await sleep(S.owner ? EVERY : 2000);
   }
 }
 log('bot started; chains', S.cfg.chains.join(','), S.owner ? `owner ${S.owner}` : 'waiting for /start');
-telegramLoop(); scanLoop(); watchLoop();
+telegramLoop(); scanLoop(); watchLoop(); trackLoop();

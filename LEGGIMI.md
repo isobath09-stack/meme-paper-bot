@@ -25,8 +25,20 @@ Bot Telegram che ogni minuto guarda i token nuovi su DexScreener (Solana), scegl
    (Sul computer: `TELEGRAM_TOKEN=il_token node bot.mjs`)
 3. Scrivi `/start` al tuo bot. Solo la prima chat che lo fa può usarlo.
 
+## Due strategie insieme (sempre simulate)
+- 📈 **Momentum**: entra quando il token sta già salendo (+5%…+150% in 1h). Uscita: metà a +100%, trailing 30%, stop -30%.
+- ⚡ **Early**: entra quando sta appena partendo (0…+40% in 1h, +1…+15% in 5 min, volume che accelera). Uscita: metà a +60%, trailing 25%, stop -25%.
+Le posizioni aperte vengono controllate ogni 15 secondi. Prima di ogni entrata: controllo anti-rug su RugCheck.
+
+## Il bot impara
+Registra **ogni** token che vede (non solo quelli in cui entra) e lo segue per 6 ore: se fa +50% prima di -30% è una vittoria, se fa -30% prima è una perdita.
+Con `/learn` (e da solo una volta al giorno) ti dice:
+- come sarebbero andate le due strategie su tutti i token registrati (backtest);
+- quali caratteristiche (prezzo 1h, 5m, market cap, liquidità, età, acquisti/vendite, accelerazione del volume) portano davvero ai pump.
+I dati restano salvati nel volume Railway `/data` anche quando il bot si aggiorna.
+
 ## Comandi
-`/pnl` risultati · `/open` posizioni aperte · `/pause` · `/resume` · `/size 50` · `/chains solana,base` · `/reset`
+`/pnl` risultati · `/learn` cosa dicono i dati · `/open` posizioni aperte · `/pause` · `/resume` · `/size 50` · `/chains solana,base` · `/reset`
 
 ## Regola
 Lascialo girare almeno 2–4 settimane in simulazione. Se dopo tanti trade `/pnl` non è chiaramente positivo, la strategia non funziona e non va usata con soldi veri.
