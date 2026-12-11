@@ -47,8 +47,14 @@ async function tg(method, body) {
   if (!j.ok) throw new Error(j.description);
   return j.result;
 }
-const say = text => S.owner && tg('sendMessage', { chat_id: S.owner, text, parse_mode: 'HTML', disable_web_page_preview: true })
-  .catch(e => log('send failed:', e.message));
+// Telegram sometimes drops a connection: retry 3 times so no trade message is lost
+const say = async text => {
+  if (!S.owner) return;
+  for (let i = 0; i < 4; i++) {
+    try { return await tg('sendMessage', { chat_id: S.owner, text, parse_mode: 'HTML', disable_web_page_preview: true }); }
+    catch (e) { if (i === 3) log('send failed after retries:', e.message); else await sleep(2000 * (i + 1)); }
+  }
+};
 
 // best (deepest) pair per token, for a list of addresses on one chain
 async function pairsFor(chain, addrs) {
