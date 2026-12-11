@@ -15,7 +15,7 @@ const TOKEN = process.env.TELEGRAM_TOKEN;
 if (!TOKEN) { console.error('Set TELEGRAM_TOKEN (from @BotFather)'); process.exit(1); }
 const FILE = process.env.STATE_FILE || (existsSync('/data') ? '/data/state.json' : './state.json');  // Railway volume at /data keeps results across deploys
 const EVERY = Number(process.env.SCAN_MS) || 60_000;
-const WATCH = Number(process.env.WATCH_MS) || 15_000;   // open positions are re-priced every 15 s
+const WATCH = Number(process.env.WATCH_MS) || 2_000;    // open positions are re-priced every 2 s (DexScreener itself updates every few seconds)
 const DS = 'https://api.dexscreener.com';
 const TG = `https://api.telegram.org/bot${TOKEN}`;
 

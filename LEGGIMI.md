@@ -29,7 +29,7 @@ Bot Telegram che ogni minuto guarda i token nuovi su DexScreener (Solana), scegl
 - 📈 **Momentum**: entra quando il token sta già salendo (+5%…+90% in 1h; sopra +100% perdeva sempre). Uscita: metà a +100%, trailing 30%, stop -30%.
 - ⚡ **Early**: entra quando sta appena partendo (0…+40% in 1h, +1…+15% in 5 min, volume che accelera). Uscita: metà a +60%, trailing 25%, stop -25%.
 - 📰 **News**: ogni 10 minuti legge Google Trends (USA e UK), Google News e i trending di CoinGecko. Entra solo su token **giovani (meno di 24 h) con lo stesso nome di un argomento di cui si sta parlando adesso** (es. una notizia su "Punch" → token PUNCH). Uscita: metà a +100%, trailing 30%, stop -30%.
-Le posizioni aperte vengono controllate ogni 15 secondi. Prima di ogni entrata: controllo anti-rug su RugCheck.
+Le posizioni aperte vengono controllate ogni 2 secondi. Prima di ogni entrata: controllo anti-rug su RugCheck.
 
 ## Il bot impara
 Registra **ogni** token che vede (non solo quelli in cui entra) e lo segue per 6 ore: se fa +50% prima di -30% è una vittoria, se fa -30% prima è una perdita.
