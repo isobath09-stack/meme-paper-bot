@@ -25,9 +25,10 @@ Bot Telegram che ogni minuto guarda i token nuovi su DexScreener (Solana), scegl
    (Sul computer: `TELEGRAM_TOKEN=il_token node bot.mjs`)
 3. Scrivi `/start` al tuo bot. Solo la prima chat che lo fa può usarlo.
 
-## Due strategie insieme (sempre simulate)
-- 📈 **Momentum**: entra quando il token sta già salendo (+5%…+150% in 1h). Uscita: metà a +100%, trailing 30%, stop -30%.
+## Tre strategie insieme (sempre simulate)
+- 📈 **Momentum**: entra quando il token sta già salendo (+5%…+90% in 1h; sopra +100% perdeva sempre). Uscita: metà a +100%, trailing 30%, stop -30%.
 - ⚡ **Early**: entra quando sta appena partendo (0…+40% in 1h, +1…+15% in 5 min, volume che accelera). Uscita: metà a +60%, trailing 25%, stop -25%.
+- 📰 **News**: ogni 10 minuti legge Google Trends (USA e UK), Google News e i trending di CoinGecko. Entra solo su token **giovani (meno di 24 h) con lo stesso nome di un argomento di cui si sta parlando adesso** (es. una notizia su "Punch" → token PUNCH). Uscita: metà a +100%, trailing 30%, stop -30%.
 Le posizioni aperte vengono controllate ogni 15 secondi. Prima di ogni entrata: controllo anti-rug su RugCheck.
 
 ## Il bot impara
@@ -38,7 +39,7 @@ Con `/learn` (e da solo una volta al giorno) ti dice:
 I dati restano salvati nel volume Railway `/data` anche quando il bot si aggiorna.
 
 ## Comandi
-`/pnl` risultati · `/learn` cosa dicono i dati · `/open` posizioni aperte · `/pause` · `/resume` · `/size 50` · `/chains solana,base` · `/reset`
+`/pnl` risultati · `/learn` cosa dicono i dati · `/trends` di cosa si parla adesso · `/open` posizioni aperte · `/pause` · `/resume` · `/size 50` · `/chains solana,base` · `/reset`
 
 ## Regola
 Lascialo girare almeno 2–4 settimane in simulazione. Se dopo tanti trade `/pnl` non è chiaramente positivo, la strategia non funziona e non va usata con soldi veri.

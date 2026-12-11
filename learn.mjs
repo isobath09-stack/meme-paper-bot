@@ -76,7 +76,7 @@ export function analyze(cands, feePct = 2) {
 
 // how a strategy WOULD have done on every finished candidate (backtest)
 export function backtest(cands, cfg) {
-  const list = done(cands).filter(c => c.rug !== true && scorePair(c.pair, cfg, c.t0).ok);
+  const list = done(cands).filter(c => c.rug !== true && scorePair({ ...c.pair, _news: c.news }, cfg, c.t0).ok);
   return summarize(list, cfg.feePct);
 }
 

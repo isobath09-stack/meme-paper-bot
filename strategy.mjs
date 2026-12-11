@@ -12,7 +12,7 @@ export const DEFAULTS = {
   minAgeMin: 15, maxAgeH: 120,          // 15 minutes to 5 days
   minVolH1: 20_000,
   minBuysH1: 60, minBuySellRatio: 1.3,
-  minChangeH1: 5, maxChangeH1: 150,     // moving up, but not already a vertical pump
+  minChangeH1: 5, maxChangeH1: 90,      // moving up, but not already a vertical pump (11 Dec: every entry above +100% in 1h lost)
   minChangeM5: -10,
   minScore: 6,                          // out of 8 checks
   size: 100,                            // paper USD per trade
@@ -33,7 +33,15 @@ export const EARLY = {
   minBuySellM5: 1.2, minBuysM5: 15,
   tp1: 60, tp1SellPct: 50, trailPct: 25, stopPct: 25,
 };
-export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY } };
+// Third strategy: the token is named after something trending RIGHT NOW (Google Trends, Google News, CoinGecko)
+// and is young. The story is the edge; the usual safety rules still apply.
+export const NEWS = {
+  ...DEFAULTS,
+  news: true, maxNewsAgeH: 24,
+  minChangeH1: -10, maxChangeH1: 120, minScore: 5,
+  tp1: 100, tp1SellPct: 50, trailPct: 30, stopPct: 30,
+};
+export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY }, C: { name: 'News', ...NEWS } };
 
 const n = v => (v == null || v === '' ? NaN : Number(v));
 
@@ -55,6 +63,11 @@ export function scorePair(p, cfg = DEFAULTS, now = Date.now()) {
   };
   // hard rules, whatever the score: real liquidity, right size, going UP (not pumped, not dumping), buyers > sellers
   let hard = checks.liquidity && checks.mcap && checks.trend && checks.notDumping && checks.buyPressure;
+  if (cfg.news) {
+    checks.onTrend = !!p._news;
+    checks.youngForStory = ageMin <= cfg.maxNewsAgeH * 60;
+    hard = hard && checks.onTrend && checks.youngForStory;
+  }
   if (cfg.early) {
     const v5 = n(p.volume?.m5), b5 = n(p.txns?.m5?.buys), s5 = n(p.txns?.m5?.sells);
     checks.accelerating = v5 * 12 >= cfg.accel * vol;

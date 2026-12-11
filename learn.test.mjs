@@ -30,7 +30,7 @@ const row = a.rows.find(r => r.name === 'price 1h %');
 assert.ok(row.groups[0].evPct > 0 && row.groups[2].evPct < 0, 'low 1h change should look best');
 assert.equal(a.all.n, 90);
 // EARLY takes the +5% ones (all wins); momentum takes +5% too? it needs h1>=5 -> yes; and 30/120 within 150
-const e = backtest(C, EARLY), m = backtest(C, DEFAULTS);
+const e = backtest(C, EARLY), m = backtest(C, { ...DEFAULTS, maxChangeH1: 150 });
 assert.equal(e.n, 60);  // +5% and +30% groups, not the +120% one
 assert.ok(m.n > e.n && m.evPct < e.evPct);
 // fees are counted: a win at +50% with 2% fees each side is about +44%

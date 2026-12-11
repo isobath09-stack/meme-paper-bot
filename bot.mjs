@@ -7,8 +7,9 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { DEFAULTS, STRATS, scorePair, openPosition, step, stats } from './strategy.mjs';
 import { check as rugCheck } from './rugcheck.mjs';
-import { snapshot, update as follow, analyze, backtest, prune } from './learn.mjs';
+import { snapshot, update as follow, analyze, backtest, prune, summarize } from './learn.mjs';
 import { dirname, join } from 'node:path';
+import { refresh as refreshNews, matchToken } from './news.mjs';
 
 const TOKEN = process.env.TELEGRAM_TOKEN;
 if (!TOKEN) { console.error('Set TELEGRAM_TOKEN (from @BotFather)'); process.exit(1); }
@@ -21,9 +22,9 @@ const TG = `https://api.telegram.org/bot${TOKEN}`;
 const S = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : {};
 S.owner ??= process.env.TELEGRAM_CHAT ? Number(process.env.TELEGRAM_CHAT) : null;
 S.cfg = { ...DEFAULTS, ...(S.cfg || {}) };
-S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
+S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.kw ??= {}; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
 const cfgFor = st => ({ ...STRATS[st], size: S.cfg.size, chains: S.cfg.chains, maxOpen: S.cfg.maxOpen });
-const tag = st => (st === 'B' ? '⚡ Early' : '📈 Momentum');
+const tag = st => (st === 'B' ? '⚡ Early' : st === 'C' ? '📰 News' : '📈 Momentum');
 const save = () => writeFileSync(FILE, JSON.stringify(S));
 const CFILE = process.env.CANDS_FILE || join(dirname(FILE), 'cands.json');
 const C = existsSync(CFILE) ? JSON.parse(readFileSync(CFILE, 'utf8')) : {};
@@ -105,7 +106,9 @@ async function scan() {
     const pairs = await pairsFor(chain, [...set]);
     for (const [addr, p] of pairs) {
       const ck = `${chain}:${addr}`;
-      if (!C[ck] && Number(p.priceUsd) > 0) C[ck] = snapshot(p);
+      const nm = matchToken(S.kw, p.baseToken?.name, p.baseToken?.symbol);
+      p._news = nm;
+      if (!C[ck] && Number(p.priceUsd) > 0) { C[ck] = snapshot(p); C[ck].news = nm ? nm.key : null; }
       for (const st of Object.keys(STRATS)) {
         const cfg = cfgFor(st), key = `${st}:${chain}:${addr}`;
         if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
@@ -121,6 +124,7 @@ async function scan() {
         say(`🟢 ${tag(st)} <b>${esc(p.baseToken.symbol)}</b> · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
           `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
           `5m ${p.priceChange.m5 >= 0 ? '+' : ''}${p.priceChange.m5}% · 1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
+          (st === 'C' && nm ? `Trend: "${esc(nm.label)}" (${nm.src === 'trends' ? 'Google Trends' : nm.src === 'cg' ? 'CoinGecko' : 'Google News'}, ${Math.round((Date.now() - nm.first) / 60000)} min ago)\n` : '') +
           `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
       }
     }
@@ -152,6 +156,9 @@ function learnReport() {
     const b = backtest(C, cfgFor(st));
     lines.push(`${tag(st)} filters would have taken ${b.n}: win ${b.winPct.toFixed(0)}% · loss ${b.lossPct.toFixed(0)}% · avg ${pct(b.evPct)} per trade`);
   }
+  const fin = Object.values(C).filter(c => c.outcome && c.rug !== true);
+  const withN = summarize(fin.filter(c => c.news)), without = summarize(fin.filter(c => !c.news));
+  lines.push(`📰 Named after a trend: ${withN.n} tokens · +50% first ${withN.winPct.toFixed(0)}% · avg ${pct(withN.evPct)} | others: ${pct(without.evPct)}`);
   lines.push('', '<b>What predicts a pump</b> (low / mid / high third, avg result per trade):');
   const scored = a.rows.map(r => ({ r, spread: Math.max(...r.groups.map(g => g.evPct)) - Math.min(...r.groups.map(g => g.evPct)) }))
     .sort((x, y) => y.spread - x.spread);
@@ -177,10 +184,16 @@ async function onMessage(m) {
   if (chat !== S.owner) return;
   const [cmd, ...args] = text.split(/\s+/);
   if (cmd === '/start' || cmd === '/help') return say(
-    `🤖 <b>Memecoin paper bot</b> (no real money)\nScans new DexScreener tokens every minute and paper-trades two strategies side by side: 📈 Momentum and ⚡ Early.\n\n` +
-    `/pnl results · /learn what the data says · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
+    `🤖 <b>Memecoin paper bot</b> (no real money)\nScans new DexScreener tokens every minute and paper-trades three strategies side by side: 📈 Momentum, ⚡ Early and 📰 News (tokens named after what's trending right now).\n\n` +
+    `/pnl results · /learn what the data says · /trends what's hot · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
   if (cmd === '/pnl') return say(report());
   if (cmd === '/learn') return say(learnReport());
+  if (cmd === '/trends') {
+    const fresh = Object.entries(S.kw).filter(([, v]) => Date.now() - v.first < 12 * 3600e3)
+      .sort((a, b) => (b[1].src === 'trends') - (a[1].src === 'trends') || b[1].first - a[1].first).slice(0, 25);
+    return say(fresh.length ? `🔥 <b>Trending now</b> (the bot looks for tokens with these names)\n` +
+      fresh.map(([k, v]) => `• ${esc(k)} — ${v.src === 'trends' ? 'Trends' : v.src === 'cg' ? 'CoinGecko' : 'News'}`).join('\n') : 'No trends loaded yet.');
+  }
   if (cmd === '/open') {
     const o = S.positions.filter(p => !p.closed);
     return say(o.length ? o.map(p => { const px = S.prices[p.id] ?? p.entry, g = (px / p.entry - 1) * 100;
@@ -208,6 +221,13 @@ async function watchLoop() {
     await sleep(WATCH);
   }
 }
+async function newsLoop() {
+  for (;;) {
+    try { const n = await refreshNews(S.kw); log('trends refreshed,', n, 'keywords,', Object.keys(S.kw).length, 'stored'); save(); }
+    catch (e) { log('news:', e.message); }
+    await sleep(10 * 60_000);
+  }
+}
 async function trackLoop() {
   for (;;) {
     if (S.owner) {
@@ -224,4 +244,4 @@ async function scanLoop() {
   }
 }
 log('bot started; chains', S.cfg.chains.join(','), S.owner ? `owner ${S.owner}` : 'waiting for /start');
-telegramLoop(); scanLoop(); watchLoop(); trackLoop();
+telegramLoop(); scanLoop(); watchLoop(); trackLoop(); newsLoop();
