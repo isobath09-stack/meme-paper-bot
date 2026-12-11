@@ -25,17 +25,15 @@ Bot Telegram che ogni minuto guarda i token nuovi su DexScreener (Solana), scegl
    (Sul computer: `TELEGRAM_TOKEN=il_token node bot.mjs`)
 3. Scrivi `/start` al tuo bot. Solo la prima chat che lo fa può usarlo.
 
-## Strategia attiva: 📉 Dip (dall'11 dicembre è l'unica che apre trade)
-Ogni 5 minuti ricontrolla le coin viste più di 1 giorno fa e quelle più boostate su DexScreener. Compra (in simulazione) solo se:
-- la coin esiste da **più di 24 ore** (ha già dimostrato di non essere un rug istantaneo)
-- liquidità **almeno $20K**, market cap **$100K–$50M**, volume 24h **almeno $100K**
-- è **scesa del 60–90% in 24 ore** (oltre -90% è probabilmente morta)
-- **sta rimbalzando adesso**: +0…+30% nell'ultima ora, positiva negli ultimi 5 minuti
-- nell'ultima ora ci sono **più acquisti che vendite** (almeno 50)
-- passa l'**anti-rug** su RugCheck
-Uscita: metà a **+40%**, il resto se scende del 20% dal massimo, stop **-25%**, chiusura dopo 48 h. Posizioni controllate ogni 2 secondi.
+## Strategia attiva: 🧬 OG (dall'11 dicembre, dal video "How I Buy Memecoins Low & Sell High" di starwifpump)
+Idea: quando una coin nuova pompa su una narrativa (es. BEAVER dopo un tweet), la gente va a cercare **l'originale**, la coin più vecchia con lo stesso nome. Il bot la compra prima che arrivino loro.
 
-Le strategie Momentum, Early e News sono spente ma restano nel codice: `/learn` mostra lo stesso come sarebbero andate (backtest). Per riaccenderle: variabile Railway `STRATS=A,B,C,D`.
+**Coin che corre (il segnale):** market cap almeno $100K, nata da meno di 48 h, +100% o più (6 h o 24 h), volume 1h almeno $30K.
+**L'originale (cosa compra):** stesso ticker o nome, nata almeno 1 h prima della runner (prende la più vecchia), liquidità almeno $5K, market cap $3K–$300K e al massimo 1/4 della runner, non già pompata (+100% in 1h massimo), non sotto dump (5m almeno -5%), almeno 5 acquisti nell'ultima ora, anti-rug ok.
+**Uscita:** metà a **+30%**, il resto se scende del 20% dal massimo, stop **-15%**, chiusura dopo 12 h. Una sola entrata per nome ogni 24 h.
+Controlla le runner ogni minuto (coin nuove) e ogni 2 minuti (coin delle ultime 48 h + più boostate).
+
+Le altre strategie (Momentum, Early, News, Dip) sono spente ma restano nel codice. Per riaccenderle: variabile Railway `STRATS=D,E` (per esempio Dip + OG).
 
 ## Il bot impara
 Registra **ogni** token che vede (non solo quelli in cui entra) e lo segue per 6 ore: se fa +50% prima di -30% è una vittoria, se fa -30% prima è una perdita.

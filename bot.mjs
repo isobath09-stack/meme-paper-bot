@@ -5,7 +5,7 @@
 //
 // Then send /start to your bot. Only the first chat that sends /start can use it.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { DEFAULTS, STRATS, scorePair, openPosition, step, stats } from './strategy.mjs';
+import { DEFAULTS, STRATS, scorePair, openPosition, step, stats, isRunner, pickOG } from './strategy.mjs';
 import { check as rugCheck } from './rugcheck.mjs';
 import { snapshot, update as follow, analyze, backtest, prune, summarize } from './learn.mjs';
 import { dirname, join } from 'node:path';
@@ -25,8 +25,8 @@ S.cfg = { ...DEFAULTS, ...(S.cfg || {}) };
 S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.kw ??= {}; S.newsTaken ??= {}; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
 const cfgFor = st => ({ ...STRATS[st], size: S.cfg.size, chains: S.cfg.chains, maxOpen: S.cfg.maxOpen });
 // only these strategies open trades (11 Dec: Dip only). The others stay defined for /learn backtests.
-const ACTIVE = (process.env.STRATS || 'D').split(',').map(x => x.trim().toUpperCase());
-const tag = st => (st === 'B' ? '⚡ Early' : st === 'C' ? '📰 News' : st === 'D' ? '📉 Dip' : '📈 Momentum');
+const ACTIVE = (process.env.STRATS || 'E').split(',').map(x => x.trim().toUpperCase());
+const tag = st => (st === 'B' ? '⚡ Early' : st === 'C' ? '📰 News' : st === 'D' ? '📉 Dip' : st === 'E' ? '🧬 OG' : '📈 Momentum');
 const save = () => writeFileSync(FILE, JSON.stringify(S));
 const CFILE = process.env.CANDS_FILE || join(dirname(FILE), 'cands.json');
 const C = existsSync(CFILE) ? JSON.parse(readFileSync(CFILE, 'utf8')) : {};
@@ -117,11 +117,49 @@ async function tryOpen(st, chain, addr, p, nm, rivals = 0) {
     `5m ${p.priceChange.m5 >= 0 ? '+' : ''}${p.priceChange.m5}% · 1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
     (st === 'C' && nm ? `Trend: "${esc(nm.label)}" (${nm.src === 'trends' ? 'Google Trends' : nm.src === 'cg' ? 'CoinGecko' : 'Google News'}, ${Math.round((Date.now() - nm.first) / 60000)} min ago)\n` +
       (rivals > 1 ? `Leader among ${rivals} tokens with this name (most traded in 24 h)\n` : '') : '') +
+    (st === 'E' && p._runner ? `OG of <b>${esc(p._runner.baseToken.symbol)}</b> (runner MC $${k(p._runner.marketCap ?? p._runner.fdv)}, +${Math.round(Math.max(p._runner.priceChange?.h24 || 0, p._runner.priceChange?.h6 || 0))}%) · this one is ${Math.round((p._runner.pairCreatedAt - p._born) / 86400e3 * 10) / 10} d older · ${p._copies} copies\n` : '') +
     (st === 'D' ? `Dip: ${p.priceChange.h24}% in 24 h, bouncing now · vol 24h $${k(p.volume.h24)} · age ${Math.round((Date.now() - p.pairCreatedAt) / 86400e3)} d\n` : '') +
     `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
 }
 
 // 📉 Dip: every 5 minutes look again at coins seen more than a day ago (and the top boosted ones)
+// 🧬 OG: a coin is running -> search its name, find the oldest original, buy it if still cheap
+const ogSearch = new Map();
+async function ogCheck(chain, runner) {
+  if (S.paused || !isRunner(runner, cfgFor('E'))) return;
+  const name = String(runner.baseToken.symbol).toLowerCase();
+  S.ogTaken = S.ogTaken || {};
+  if (Date.now() - (S.ogTaken[name] || 0) < 24 * 3600e3) return;
+  const hit = ogSearch.get(name);
+  if (hit && Date.now() - hit < 10 * 60e3) return;
+  ogSearch.set(name, Date.now());
+  const j = await get(`${DS}/latest/dex/search?q=${encodeURIComponent(runner.baseToken.symbol)}`).catch(() => ({}));
+  const found = pickOG(j?.pairs || [], runner, cfgFor('E'));
+  if (!found) { log('og: no older original for', runner.baseToken.symbol); return; }
+  const og = (await pairsFor(chain, [found.og.baseToken.address])).get(found.og.baseToken.address) || found.og;
+  Object.assign(og, { _runner: runner, _born: found.born, _copies: found.copies });
+  const addr = og.baseToken.address, key = `E:${chain}:${addr}`;
+  if (S.seen[key] || S.positions.some(x => x.id === key)) return;
+  const r = scorePair(og, cfgFor('E'));
+  if (!r.ok) { log('og: original of', runner.baseToken.symbol, 'not a buy:', Object.entries(r.checks).filter(([, v]) => !v).map(([x]) => x).join(',')); return; }
+  S.ogTaken[name] = Date.now();
+  await tryOpen('E', chain, addr, og, null);
+}
+async function ogScan() {
+  if (S.paused || !ACTIVE.includes('E')) return;
+  const recent = Object.values(C).filter(c => c.chain && Date.now() - (c.t0 || 0) < 48 * 3600e3);
+  const top = await get(`${DS}/token-boosts/top/v1`).catch(() => []);
+  const byChain = new Map();
+  const add = (chain, a) => { if (!S.cfg.chains.includes(chain)) return; if (!byChain.has(chain)) byChain.set(chain, new Set()); byChain.get(chain).add(a); };
+  for (const c of recent) add(c.chain, c.addr);
+  for (const t of top || []) if (t.tokenAddress) add(t.chainId, t.tokenAddress);
+  for (const [chain, set] of byChain) {
+    const pairs = await pairsFor(chain, [...set].slice(0, 900));
+    for (const [, p] of pairs) await ogCheck(chain, p);
+  }
+  save();
+}
+
 async function dipScan() {
   if (S.paused || !ACTIVE.includes('D')) return;
   const old = Object.values(C).filter(c => c.chain && Date.now() - (c.pair.pairCreatedAt || c.t0) > 24 * 3600e3);
@@ -161,7 +199,8 @@ async function scan() {
       const nm = matchToken(S.kw, p.baseToken?.name, p.baseToken?.symbol);
       p._news = nm;
       if (!C[ck] && Number(p.priceUsd) > 0) { C[ck] = snapshot(p); C[ck].news = nm ? nm.key : null; }
-      for (const st of Object.keys(STRATS).filter(x => !STRATS[x].dip && ACTIVE.includes(x))) {
+      if (ACTIVE.includes('E')) await ogCheck(chain, p);
+      for (const st of Object.keys(STRATS).filter(x => !STRATS[x].dip && !STRATS[x].og && ACTIVE.includes(x))) {
         const cfg = cfgFor(st), key = `${st}:${chain}:${addr}`;
         if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
         const r = scorePair(p, cfg);
@@ -234,7 +273,7 @@ async function onMessage(m) {
   if (chat !== S.owner) return;
   const [cmd, ...args] = text.split(/\s+/);
   if (cmd === '/start' || cmd === '/help') return say(
-    `🤖 <b>Memecoin paper bot</b> (no real money)\nPaper-trades one strategy: 📉 Dip. It buys only proven coins (older than 1 day, real volume, deep liquidity) that fell 60%+ in 24 h and start to bounce. Every 5 minutes it checks hundreds of coins.\n\n` +
+    `🤖 <b>Memecoin paper bot</b> (no real money)\nPaper-trades one strategy: 🧬 OG. When a new coin pumps on a story, it finds the ORIGINAL older coin with the same name and buys it while it's still cheap. Tight stop -15%, half out at +30%.\n\n` +
     `/pnl results · /learn what the data says · /trends what's hot · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
   if (cmd === '/pnl') return say(report());
   if (cmd === '/learn') return say(learnReport());
@@ -274,8 +313,8 @@ async function watchLoop() {
 async function dipLoop() {
   await sleep(Number(process.env.DIP_DELAY_MS) || 30_000);
   for (;;) {
-    if (S.owner) { try { await dipScan(); } catch (e) { log('dip:', e.message); } }
-    await sleep(S.owner ? Number(process.env.DIP_EVERY_MS) || 5 * 60_000 : 2000);
+    if (S.owner) { try { await dipScan(); } catch (e) { log('dip:', e.message); } try { await ogScan(); } catch (e) { log('og:', e.message); } }
+    await sleep(S.owner ? Number(process.env.DIP_EVERY_MS) || 2 * 60_000 : 2000);
   }
 }
 async function newsLoop() {

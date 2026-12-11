@@ -80,3 +80,22 @@ assert.equal(scorePair(dip({ pairCreatedAt: now - 3 * 3600e3 }), DIP, now).ok, f
 assert.equal(scorePair(dip({ liquidity: { usd: 5_000 } }), DIP, now).ok, false);                   // liquidity pulled
 assert.equal(scorePair(dip({ txns: { h1: { buys: 100, sells: 400 } } }), DIP, now).ok, false);    // sellers still winning
 console.log('dip tests pass');
+
+// OG: runner BEAVER pumping today -> find the oldest BEAVER and buy it if still cheap
+import { OG, isRunner, pickOG } from './strategy.mjs';
+const run = { chainId: 'solana', baseToken: { address: 'RUN', symbol: 'BEAVER', name: 'Beaver' }, marketCap: 230_000, pairCreatedAt: now - 2 * 3600e3,
+  volume: { h1: 90_000 }, priceChange: { h24: 900, h6: 900, h1: 200, m5: 3 } };
+assert.equal(isRunner(run, OG, now), true);
+assert.equal(isRunner({ ...run, marketCap: 50_000 }, OG, now), false);
+const og = (o = {}) => ({ chainId: 'solana', baseToken: { address: 'OLD', symbol: 'beaver', name: 'Beaver Coin' }, marketCap: 9_000, liquidity: { usd: 8_000 },
+  pairCreatedAt: now - 200 * 86400e3, volume: { h1: 2_000 }, txns: { h1: { buys: 20, sells: 12 } }, priceChange: { h1: 15, m5: 2 }, ...o });
+const copy = { ...og(), baseToken: { address: 'CPY', symbol: 'BEAVER', name: 'Beaver' }, pairCreatedAt: now - 30 * 60e3 };
+const other = { ...og(), baseToken: { address: 'XX', symbol: 'BEAR', name: 'Bear' }, pairCreatedAt: now - 900 * 86400e3 };
+const fo = pickOG([copy, run, other, og()], run, OG);
+assert.equal(fo.og.baseToken.address, 'OLD');       // oldest same-name coin, not the newer copy, not BEAR
+assert.equal(pickOG([copy, run], run, OG), null);  // copy is newer than the runner
+assert.equal(scorePair({ ...og(), _runner: run }, OG, now).ok, true);
+assert.equal(scorePair({ ...og({ marketCap: 120_000 }), _runner: run }, OG, now).ok, false);  // not cheap vs runner anymore
+assert.equal(scorePair({ ...og({ priceChange: { h1: 15, m5: -12 } }), _runner: run }, OG, now).ok, false); // being dumped
+assert.equal(scorePair({ ...og({ liquidity: { usd: 1_000 } }), _runner: run }, OG, now).ok, false);
+console.log('og tests pass');

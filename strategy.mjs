@@ -51,7 +51,58 @@ export const DIP = {
   bounceH1Min: 0, bounceH1Max: 30, bounceM5Min: 0, minBuysH1Dip: 50,
   tp1: 40, tp1SellPct: 50, trailPct: 20, stopPct: 25, maxHoldH: 48,
 };
-export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY }, C: { name: 'News', ...NEWS }, D: { name: 'Dip', ...DIP } };
+// Fifth strategy (video "How I Buy Memecoins Low & Sell High", starwifpump): the OG play.
+// When a new coin runs on a narrative, people go looking for the ORIGINAL coin with the same name.
+// Buy that older original while it is still cheap, tight stop, take profit early.
+export const OG = {
+  ...DEFAULTS,
+  og: true,
+  // the runner (the coin that is pumping now)
+  runnerMinMcap: 100_000, runnerMaxAgeH: 48, runnerMinUp: 100, runnerMinVolH1: 30_000,
+  // the original
+  olderByH: 1, ogMinLiq: 5_000, ogMinMcap: 3_000, ogMaxMcap: 300_000, ogMaxRatio: 0.25,
+  ogMaxH1: 100, ogMinM5: -5, ogMinBuysH1: 5,
+  tp1: 30, tp1SellPct: 50, trailPct: 20, stopPct: 15, maxHoldH: 12,
+};
+export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY }, C: { name: 'News', ...NEWS }, D: { name: 'Dip', ...DIP }, E: { name: 'OG', ...OG } };
+
+const norm = x => String(x || '').toLowerCase().replace(/^\$/, '').replace(/[^a-z0-9]/g, '');
+
+export function isRunner(p, cfg = OG, now = Date.now()) {
+  const mcap = n(p.marketCap ?? p.fdv), ageH = p.pairCreatedAt ? (now - p.pairCreatedAt) / 3600e3 : NaN;
+  const up = Math.max(n(p.priceChange?.h24), n(p.priceChange?.h6));
+  return mcap >= cfg.runnerMinMcap && ageH <= cfg.runnerMaxAgeH && up >= cfg.runnerMinUp && n(p.volume?.h1) >= cfg.runnerMinVolH1 && norm(p.baseToken?.symbol).length >= 2;
+}
+
+// among the search results, find the OLDEST token with the same name/ticker as the runner
+export function pickOG(pairs, runner, cfg = OG) {
+  const sym = norm(runner.baseToken?.symbol), name = norm(runner.baseToken?.name), ra = runner.baseToken?.address;
+  const byTok = new Map();
+  for (const p of pairs || []) {
+    if (p.chainId !== runner.chainId || p.baseToken?.address === ra || !p.pairCreatedAt) continue;
+    if (norm(p.baseToken?.symbol) !== sym && !(name && norm(p.baseToken?.name) === name)) continue;
+    const a = p.baseToken.address, cur = byTok.get(a);
+    if (!cur) byTok.set(a, { born: p.pairCreatedAt, best: p });
+    else { cur.born = Math.min(cur.born, p.pairCreatedAt); if (n(p.liquidity?.usd) > n(cur.best.liquidity?.usd)) cur.best = p; }
+  }
+  const older = [...byTok.values()].filter(t => t.born <= runner.pairCreatedAt - cfg.olderByH * 3600e3).sort((x, y) => x.born - y.born);
+  return older.length ? { og: older[0].best, born: older[0].born, copies: byTok.size } : null;
+}
+
+export function scoreOG(p, cfg = OG, runner = p._runner) {
+  if (!runner) return { score: 0, max: 6, checks: {}, ok: false };
+  const mcap = n(p.marketCap ?? p.fdv), rmcap = n(runner.marketCap ?? runner.fdv);
+  const checks = {
+    liquidity: n(p.liquidity?.usd) >= cfg.ogMinLiq,
+    stillCheap: mcap >= cfg.ogMinMcap && mcap <= cfg.ogMaxMcap && mcap <= rmcap * cfg.ogMaxRatio,
+    notPumpedYet: n(p.priceChange?.h1) <= cfg.ogMaxH1,
+    notDumping: n(p.priceChange?.m5) >= cfg.ogMinM5,
+    alive: n(p.txns?.h1?.buys) >= cfg.ogMinBuysH1,
+    buyersNotLosing: n(p.txns?.h1?.buys) >= n(p.txns?.h1?.sells) * 0.8,
+  };
+  const ok = Object.values(checks).every(Boolean);
+  return { score: Object.values(checks).filter(Boolean).length, max: 6, checks, ok };
+}
 
 export function scoreDip(p, cfg = DIP, now = Date.now()) {
   const mcap = n(p.marketCap ?? p.fdv), liq = n(p.liquidity?.usd), ageH = p.pairCreatedAt ? (now - p.pairCreatedAt) / 3600e3 : NaN;
@@ -75,6 +126,7 @@ const n = v => (v == null || v === '' ? NaN : Number(v));
 // Returns { score, max, checks, ok } for one DexScreener pair object.
 export function scorePair(p, cfg = DEFAULTS, now = Date.now()) {
   if (cfg.dip) return scoreDip(p, cfg, now);
+  if (cfg.og) return scoreOG(p, cfg);
   const mcap = n(p.marketCap ?? p.fdv), liq = n(p.liquidity?.usd);
   const ageMin = p.pairCreatedAt ? (now - p.pairCreatedAt) / 60000 : NaN;
   const b = n(p.txns?.h1?.buys), s = n(p.txns?.h1?.sells);
