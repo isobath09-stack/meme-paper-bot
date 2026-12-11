@@ -5,13 +5,14 @@
 //
 // Then send /start to your bot. Only the first chat that sends /start can use it.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { DEFAULTS, scorePair, openPosition, step, stats } from './strategy.mjs';
+import { DEFAULTS, STRATS, scorePair, openPosition, step, stats } from './strategy.mjs';
 import { check as rugCheck } from './rugcheck.mjs';
 
 const TOKEN = process.env.TELEGRAM_TOKEN;
 if (!TOKEN) { console.error('Set TELEGRAM_TOKEN (from @BotFather)'); process.exit(1); }
 const FILE = process.env.STATE_FILE || './state.json';
 const EVERY = Number(process.env.SCAN_MS) || 60_000;
+const WATCH = Number(process.env.WATCH_MS) || 15_000;   // open positions are re-priced every 15 s
 const DS = 'https://api.dexscreener.com';
 const TG = `https://api.telegram.org/bot${TOKEN}`;
 
@@ -19,6 +20,8 @@ const S = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : {};
 S.owner ??= process.env.TELEGRAM_CHAT ? Number(process.env.TELEGRAM_CHAT) : null;
 S.cfg = { ...DEFAULTS, ...(S.cfg || {}) };
 S.positions ??= []; S.seen ??= {}; S.blocked ??= 0; S.paused ??= false; S.offset ??= 0; S.prices ??= {};
+const cfgFor = st => ({ ...STRATS[st], size: S.cfg.size, chains: S.cfg.chains, maxOpen: S.cfg.maxOpen });
+const tag = st => (st === 'B' ? '⚡ Early' : '📈 Momentum');
 const save = () => writeFileSync(FILE, JSON.stringify(S));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -55,63 +58,70 @@ async function pairsFor(chain, addrs) {
   return out;
 }
 
+async function manage() {
+  const open = S.positions.filter(p => !p.closed);
+  const byChain = new Map();
+  for (const p of open) { if (!byChain.has(p.chain)) byChain.set(p.chain, new Set()); byChain.get(p.chain).add(p.token); }
+  for (const [chain, set] of byChain) {
+    const pairs = await pairsFor(chain, [...set]);
+    for (const pos of open.filter(p => p.chain === chain)) {
+      const price = Number(pairs.get(pos.token)?.priceUsd);
+      if (!(price > 0)) continue;
+      S.prices[pos.id] = price;
+      for (const e of step(pos, price, cfgFor(pos.strat || 'A'))) {
+        const who = `${tag(pos.strat || 'A')} <b>${esc(e.symbol)}</b>`;
+        if (e.type === 'closed') say(`🏁 ${who} closed · result ${usd(e.pnl)}`);
+        else say({ tp1: '💰 TP1', trail: '📉 Trailing stop', stop: '🛑 Stop loss', timeout: '⏱ Time limit' }[e.type] +
+          ` ${who} · sold ${usd(e.usd)} at ${e.gainPct >= 0 ? '+' : ''}${e.gainPct.toFixed(0)}%`);
+      }
+    }
+  }
+}
+
 async function scan() {
-  const cfg = S.cfg;
   const [profiles, boosts] = await Promise.all([
     get(`${DS}/token-profiles/latest/v1`).catch(() => []),
     get(`${DS}/token-boosts/latest/v1`).catch(() => []),
   ]);
   const fresh = new Map(); // chain -> Set(address)
   for (const t of [...(profiles || []), ...(boosts || [])]) {
-    if (!cfg.chains.includes(t.chainId) || !t.tokenAddress) continue;
+    if (!S.cfg.chains.includes(t.chainId) || !t.tokenAddress) continue;
     if (!fresh.has(t.chainId)) fresh.set(t.chainId, new Set());
     fresh.get(t.chainId).add(t.tokenAddress);
   }
-  const open = S.positions.filter(p => !p.closed);
-  for (const p of open) { if (!fresh.has(p.chain)) fresh.set(p.chain, new Set()); fresh.get(p.chain).add(p.token); }
-
+  if (S.paused) return;
   for (const [chain, set] of fresh) {
     const pairs = await pairsFor(chain, [...set]);
-    // 1) manage open positions
-    for (const pos of open.filter(p => p.chain === chain)) {
-      const pr = pairs.get(pos.token); const price = Number(pr?.priceUsd);
-      if (!(price > 0)) continue;
-      S.prices[pos.id] = price;
-      for (const e of step(pos, price, cfg)) {
-        if (e.type === 'closed') say(`🏁 <b>${esc(e.symbol)}</b> closed · result ${usd(e.pnl)}`);
-        else say({ tp1: '💰 TP1', trail: '📉 Trailing stop', stop: '🛑 Stop loss', timeout: '⏱ Time limit' }[e.type] +
-          ` <b>${esc(e.symbol)}</b> · sold ${usd(e.usd)} at ${e.gainPct >= 0 ? '+' : ''}${e.gainPct.toFixed(0)}%`);
+    for (const [addr, p] of pairs) {
+      for (const st of Object.keys(STRATS)) {
+        const cfg = cfgFor(st), key = `${st}:${chain}:${addr}`;
+        if (S.seen[key] || S.positions.some(x => x.id === key)) continue;
+        const r = scorePair(p, cfg);
+        if (!r.ok) continue;
+        S.seen[key] = Date.now();
+        const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
+        if (!rc.ok) { S.blocked++; log('blocked', st, p.baseToken.symbol, rc.reasons.join('; ')); continue; }
+        if (S.positions.filter(x => !x.closed && (x.strat || 'A') === st).length >= cfg.maxOpen) continue;
+        S.positions.push(openPosition(p, cfg, Date.now(), st));
+        const t = p.txns.h1;
+        say(`🟢 ${tag(st)} <b>${esc(p.baseToken.symbol)}</b> · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
+          `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
+          `5m ${p.priceChange.m5 >= 0 ? '+' : ''}${p.priceChange.m5}% · 1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
+          `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
       }
     }
-    // 2) new signals
-    if (S.paused) continue;
-    for (const [addr, p] of pairs) {
-      const id = `${chain}:${addr}`;
-      if (S.seen[id] || S.positions.some(x => x.id === id)) continue;
-      const r = scorePair(p, cfg);
-      if (!r.ok) continue;
-      S.seen[id] = Date.now();
-      const rc = chain === 'solana' ? await rugCheck(addr) : { ok: false, reasons: ['anti-rug only works on Solana'] };
-      if (!rc.ok) { S.blocked++; log('blocked', p.baseToken.symbol, rc.reasons.join('; ')); continue; }
-      if (S.positions.filter(x => !x.closed).length >= cfg.maxOpen) { say(`👀 Signal skipped (max ${cfg.maxOpen} open): <b>${esc(p.baseToken.symbol)}</b>`); continue; }
-      const pos = openPosition(p, cfg); S.positions.push(pos);
-      const t = p.txns.h1;
-      say(`🟢 <b>${esc(p.baseToken.symbol)}</b> · score ${r.score}/8 · anti-rug ✅ · paper buy ${usd(cfg.size)}\n` +
-        `MC $${k(p.marketCap ?? p.fdv)} · liq $${k(p.liquidity.usd)} · vol 1h $${k(p.volume.h1)}\n` +
-        `1h ${p.priceChange.h1 >= 0 ? '+' : ''}${p.priceChange.h1}% · buys/sells 1h ${t.buys}/${t.sells}\n` +
-        `Plan: half at +${cfg.tp1}%, then trail ${cfg.trailPct}% · stop -${cfg.stopPct}%\n${p.url}`);
-    }
   }
-  // forget old "seen" entries after 3 days
   for (const [id, t] of Object.entries(S.seen)) if (Date.now() - t > 3 * 86400e3) delete S.seen[id];
   save();
 }
 
 function report() {
-  const st = stats(S.positions, S.prices);
-  return `📊 <b>Paper results</b>\nClosed trades: ${st.trades} · wins ${st.wins} (${(st.winRate * 100).toFixed(0)}%)\n` +
-    `Realized: ${usd(st.pnl)}\nOpen: ${st.open} · open P/L ${usd(st.openPnl)}\n` +
-    `Blocked by anti-rug: ${S.blocked}\n` +
+  const lines = Object.keys(STRATS).map(st => {
+    const ps = S.positions.filter(p => (p.strat || 'A') === st), x = stats(ps, S.prices);
+    return `${tag(st)}: ${x.trades} trades · wins ${x.wins} (${(x.winRate * 100).toFixed(0)}%) · ${usd(x.pnl)}` +
+      (x.open ? ` · ${x.open} open (${usd(x.openPnl)})` : '');
+  });
+  return `📊 <b>Paper results</b>\n${lines.join('\n')}\nBlocked by anti-rug: ${S.blocked}\n` +
     `Size per trade ${usd(S.cfg.size)} · fees ${S.cfg.feePct}% per side counted`;
 }
 
@@ -121,7 +131,7 @@ async function onMessage(m) {
   if (chat !== S.owner) return;
   const [cmd, ...args] = text.split(/\s+/);
   if (cmd === '/start' || cmd === '/help') return say(
-    `🤖 <b>Memecoin paper bot</b> (no real money)\nScans new DexScreener tokens every minute and paper-trades the strong ones.\n\n` +
+    `🤖 <b>Memecoin paper bot</b> (no real money)\nScans new DexScreener tokens every minute and paper-trades two strategies side by side: 📈 Momentum and ⚡ Early.\n\n` +
     `/pnl results · /open open positions · /pause · /resume\n/size 50 · /chains solana,base · /reset (clear results)`);
   if (cmd === '/pnl') return say(report());
   if (cmd === '/open') {
@@ -145,6 +155,12 @@ async function telegramLoop() {
     } catch (e) { log('telegram:', e.message); await sleep(5000); }
   }
 }
+async function watchLoop() {
+  for (;;) {
+    if (S.owner) { try { await manage(); save(); } catch (e) { log('watch:', e.message); } }
+    await sleep(WATCH);
+  }
+}
 async function scanLoop() {
   for (;;) {
     if (S.owner) { try { await scan(); } catch (e) { log('scan:', e.message); } }
@@ -152,4 +168,4 @@ async function scanLoop() {
   }
 }
 log('bot started; chains', S.cfg.chains.join(','), S.owner ? `owner ${S.owner}` : 'waiting for /start');
-telegramLoop(); scanLoop();
+telegramLoop(); scanLoop(); watchLoop();

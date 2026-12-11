@@ -24,6 +24,17 @@ export const DEFAULTS = {
   maxHoldH: 24,
 };
 
+// Second strategy, run side by side in paper: enter EARLY (price barely moved, buying accelerating now)
+export const EARLY = {
+  ...DEFAULTS,
+  minChangeH1: 0, maxChangeH1: 40,      // not already pumped
+  early: true, minChangeM5: 1, maxChangeM5: 15,
+  accel: 1.5,                           // 5-min volume x12 at least 1.5x the hourly volume = speeding up
+  minBuySellM5: 1.2, minBuysM5: 15,
+  tp1: 60, tp1SellPct: 50, trailPct: 25, stopPct: 25,
+};
+export const STRATS = { A: { name: 'Momentum', ...DEFAULTS }, B: { name: 'Early', ...EARLY } };
+
 const n = v => (v == null || v === '' ? NaN : Number(v));
 
 // Returns { score, max, checks, ok } for one DexScreener pair object.
@@ -43,16 +54,23 @@ export function scorePair(p, cfg = DEFAULTS, now = Date.now()) {
     notDumping: !(ch5 < cfg.minChangeM5),
   };
   // hard rules, whatever the score: real liquidity, right size, going UP (not pumped, not dumping), buyers > sellers
-  const hard = checks.liquidity && checks.mcap && checks.trend && checks.notDumping && checks.buyPressure;
-  const score = Object.values(checks).filter(Boolean).length;
-  return { score, max: 8, checks, ok: hard && score >= cfg.minScore };
+  let hard = checks.liquidity && checks.mcap && checks.trend && checks.notDumping && checks.buyPressure;
+  if (cfg.early) {
+    const v5 = n(p.volume?.m5), b5 = n(p.txns?.m5?.buys), s5 = n(p.txns?.m5?.sells);
+    checks.accelerating = v5 * 12 >= cfg.accel * vol;
+    checks.buyingNow = b5 >= cfg.minBuysM5 && b5 >= cfg.minBuySellM5 * Math.max(s5, 1);
+    checks.startingUp = ch5 >= cfg.minChangeM5 && ch5 <= cfg.maxChangeM5;
+    hard = hard && checks.accelerating && checks.buyingNow && checks.startingUp;
+  }
+  const score = Object.values(checks).filter(Boolean).length, max = Object.keys(checks).length;
+  return { score, max, checks, ok: hard && score >= cfg.minScore + (max - 8) };
 }
 
-export function openPosition(p, cfg = DEFAULTS, now = Date.now()) {
+export function openPosition(p, cfg = DEFAULTS, now = Date.now(), strat = 'A') {
   const price = n(p.priceUsd);
   const entry = price * (1 + cfg.feePct / 100);
   return {
-    id: `${p.chainId}:${p.baseToken.address}`, chain: p.chainId, token: p.baseToken.address,
+    strat, id: `${strat}:${p.chainId}:${p.baseToken.address}`, chain: p.chainId, token: p.baseToken.address,
     symbol: p.baseToken.symbol, url: p.url, openedAt: now,
     entry, peak: price, qty: cfg.size / entry, cost: cfg.size, realized: 0, tp1Done: false, closed: false,
   };

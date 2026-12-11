@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { DEFAULTS, scorePair, openPosition, step, stats } from './strategy.mjs';
+import { DEFAULTS, EARLY, scorePair, openPosition, step, stats } from './strategy.mjs';
 
 const now = Date.now();
 const pair = (o = {}) => ({
@@ -52,4 +52,17 @@ assert.ok(f.realized < 100 && f.realized > 95);
 
 const st = stats([p, f]);
 assert.equal(st.trades, 2);
+// EARLY: starting to move with accelerating buying -> yes
+const early = pair({ priceChange: { h1: 12, m5: 6 }, volume: { h1: 30_000, m5: 5_000 }, txns: { h1: { buys: 200, sells: 100 }, m5: { buys: 40, sells: 20 } } });
+assert.equal(scorePair(early, EARLY, now).ok, true);
+// EARLY: already +30% in 1h but volume slowing down -> no
+assert.equal(scorePair(pair({ priceChange: { h1: 30, m5: 2 }, volume: { h1: 50_000, m5: 1_000 }, txns: { h1: { buys: 200, sells: 100 }, m5: { buys: 40, sells: 20 } } }), EARLY, now).ok, false);
+// EARLY: spiking +40% in 5 min -> no (too late)
+assert.equal(scorePair({ ...early, priceChange: { h1: 35, m5: 40 } }, EARLY, now).ok, false);
+// EARLY: sellers winning in last 5 min -> no
+assert.equal(scorePair({ ...early, txns: { h1: { buys: 200, sells: 100 }, m5: { buys: 10, sells: 30 } } }, EARLY, now).ok, false);
+// momentum strategy unchanged by the new fields
+assert.equal(scorePair(pair(), DEFAULTS, now).ok, true);
+// ids are per strategy
+assert.notEqual(openPosition(pair(), DEFAULTS, now, 'A').id, openPosition(pair(), EARLY, now, 'B').id);
 console.log('all strategy tests pass');
